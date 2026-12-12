@@ -1,0 +1,65 @@
+name: Verify
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build-and-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Build frontend and API
+        run: |
+          npm ci --prefix web
+          npm run build --prefix web
+          dotnet publish api/StockPilot.Api.csproj -c Release -p:UseAppHost=false -o artifacts/app
+          mkdir -p artifacts/app/wwwroot
+          cp -R web/dist/. artifacts/app/wwwroot/
+      - name: Test real SQL Server workflows
+        shell: bash
+        run: |
+          set -euo pipefail
+          sql_password="A1!$(openssl rand -hex 24)"
+          export Bootstrap__Login=stockpilot-ci-admin
+          export Bootstrap__Password="$(openssl rand -hex 24)"
+          export Auth__SigningKey="$(openssl rand -hex 48)"
+          echo "::add-mask::$sql_password"
+          echo "::add-mask::$Bootstrap__Password"
+          echo "::add-mask::$Auth__SigningKey"
+          docker run -d --name stockpilot-sql -e ACCEPT_EULA=Y -e MSSQL_PID=Developer -e "MSSQL_SA_PASSWORD=$sql_password" -p 127.0.0.1:1433:1433 mcr.microsoft.com/mssql/server:2022-latest
+          trap 'docker rm -f stockpilot-sql >/dev/null 2>&1 || true' EXIT
+          ready=false
+          for attempt in {1..45}; do
+            if docker exec -e "SQLCMDPASSWORD=$sql_password" stockpilot-sql /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -Q 'SELECT 1' >/dev/null 2>&1; then ready=true; break; fi
+            sleep 2
+          done
+          if [ "$ready" != true ]; then docker logs stockpilot-sql; exit 1; fi
+          export ConnectionStrings__Inventory="Server=127.0.0.1,1433;Database=StockPilotCI;User ID=sa;Password=$sql_password;Encrypt=True;TrustServerCertificate=True;"
+          dotnet artifacts/app/StockPilot.Api.dll migrate
+          dotnet artifacts/app/StockPilot.Api.dll migrate
+          dotnet artifacts/app/StockPilot.Api.dll create-admin
+          dotnet artifacts/app/StockPilot.Api.dll create-admin
+          export ASPNETCORE_URLS=http://127.0.0.1:5045 ASPNETCORE_ENVIRONMENT=Development
+          export ASPNETCORE_CONTENTROOT="$PWD/artifacts/app"
+          dotnet artifacts/app/StockPilot.Api.dll > artifacts/api.log 2>&1 &
+          api_pid=$!
+          trap 'kill "$api_pid" 2>/dev/null || true; docker rm -f stockpilot-sql >/dev/null 2>&1 || true' EXIT
+          ready=false
+          for attempt in {1..30}; do
+            if curl --fail --silent http://127.0.0.1:5045/health >/dev/null; then ready=true; break; fi
+            sleep 1
+          done
+          if [ "$ready" != true ]; then cat artifacts/api.log; exit 1; fi
+          STOCKPILOT_URL=http://127.0.0.1:5045 STOCKPILOT_TEST_LOGIN="$Bootstrap__Login" STOCKPILOT_TEST_PASSWORD="$Bootstrap__Password" STOCKPILOT_TEST_DISPOSABLE=yes node scripts/smoke.mjs

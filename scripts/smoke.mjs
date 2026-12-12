@@ -18,9 +18,11 @@ async function run(path, expected, { method = 'GET', data, cookie } = {}) {
     body: data === undefined ? undefined : JSON.stringify(data),
     signal: AbortSignal.timeout(15_000),
   });
-  assert.equal(response.status, expected, method + ' ' + path);
+  assert((Array.isArray(expected) ? expected : [expected]).includes(response.status),
+    method + ' ' + path + ' returned HTTP ' + response.status + ', expected ' + expected);
   const rawCookie = response.headers.get('set-cookie');
   return {
+    status: response.status,
     value: response.headers.get('content-type')?.includes('json') ? await response.json() : null,
     cookie: rawCookie?.split(';')[0],
     rawCookie,
@@ -32,12 +34,35 @@ const web = await fetch(new URL('/', base), { signal: AbortSignal.timeout(10_000
 assert.equal(web.status, 200);
 assert.match(await web.text(), /<title>StockPilot/);
 await run('/api/items', 401);
+const frontend = process.env.STOCKPILOT_TEST_FRONTEND_ORIGIN;
+if (frontend) {
+  const preflight = await fetch(new URL('/api/session', base), {
+    method: 'OPTIONS',
+    headers: { Origin: frontend, 'Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': 'content-type' },
+  });
+  assert.equal(preflight.headers.get('access-control-allow-origin'), frontend);
+  assert.equal(preflight.headers.get('access-control-allow-credentials'), 'true');
+  const crossSite = await fetch(new URL('/api/session', base), {
+    method: 'POST',
+    headers: { Origin: 'https://untrusted.example', 'Content-Type': 'application/json', 'Sec-Fetch-Site': 'cross-site' },
+    body: '{}',
+  });
+  assert.equal(crossSite.status, 403);
+  assert.equal(crossSite.headers.get('access-control-allow-origin'), null);
+  const proxiedLogin = await fetch(new URL('/api/session', base), {
+    method: 'POST',
+    headers: { Origin: frontend, 'Content-Type': 'application/json', 'Sec-Fetch-Site': 'same-origin' },
+    body: JSON.stringify({ login, password }),
+  });
+  assert.equal(proxiedLogin.status, 200);
+  assert.match(proxiedLogin.headers.get('set-cookie'), /\bSecure\b/i);
+}
 await run('/api/session', 401, { method: 'POST', data: { login, password: randomBytes(22).toString('hex') } });
 const adminSession = await run('/api/session', 200, { method: 'POST', data: { login, password } });
 assert.equal(adminSession.value.role, 'Admin');
 assert.match(adminSession.rawCookie, /HttpOnly/i);
 assert.match(adminSession.rawCookie, /SameSite=Strict/i);
-if (new URL(base).protocol === 'https:') assert.match(adminSession.rawCookie, /\bSecure\b/i);
+if (new URL(base).protocol === 'https:' || process.env.STOCKPILOT_EXPECT_SECURE === 'yes') assert.match(adminSession.rawCookie, /\bSecure\b/i);
 const admin = adminSession.cookie;
 const team = { login: 'worker-' + suffix, password: randomBytes(22).toString('base64url'), role: 'Employee' };
 await run('/api/accounts', 201, { method: 'POST', data: team, cookie: admin });
@@ -70,6 +95,16 @@ await move(-4, 409);
 assert((await run('/api/balances?low=true', 200, { cookie: employee })).value.some(row => row.itemId === item.id && row.onHand === 3));
 const movements = (await run('/api/movements', 200, { cookie: admin })).value.filter(row => row.itemId === item.id);
 assert.deepEqual(movements.map(row => [row.change, row.resultingBalance, row.login]), [[-5, 3, team.login], [8, 8, team.login]]);
+if (process.env.STOCKPILOT_TEST_CONCURRENT === 'yes') {
+  const results = await Promise.all([move(-2, [201, 409]), move(-2, [201, 409])]);
+  assert.deepEqual(results.map(result => result.status).sort(), [201, 409]);
+  const remaining = (await run('/api/balances', 200, { cookie: employee })).value
+    .find(row => row.itemId === item.id && row.warehouseId === location.id);
+  assert.equal(remaining.onHand, 1);
+  const history = (await run('/api/movements', 200, { cookie: employee })).value
+    .filter(row => row.itemId === item.id);
+  assert.deepEqual(history.map(row => row.change), [-2, -5, 8]);
+}
 await run('/api/items/' + item.id, 409, { method: 'DELETE', cookie: admin });
 await run('/api/warehouses/' + location.id, 409, { method: 'DELETE', cookie: admin });
 const signedOut = await run('/api/session', 204, { method: 'DELETE', cookie: employee });

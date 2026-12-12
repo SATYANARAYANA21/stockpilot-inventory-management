@@ -3,6 +3,7 @@ using System.Security.Claims;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 namespace StockPilot.Api;
 
@@ -139,7 +140,8 @@ public static class Endpoints
             return null;
         }
         catch (DbUpdateException error) when (error is DbUpdateConcurrencyException ||
-            error.InnerException is SqlException { Number: 2601 or 2627 or 547 })
+            error.InnerException is SqlException { Number: 2601 or 2627 or 547 } or
+                PostgresException { SqlState: PostgresErrorCodes.UniqueViolation or PostgresErrorCodes.ForeignKeyViolation })
         {
             return Failure(409, message);
         }
@@ -203,15 +205,19 @@ public static class Endpoints
             await tx.CommitAsync(ct);
             return Results.Json(new { balance.OnHand }, statusCode: 201);
         }
-        catch (SqlException error) when (error.Number == 1205)
-        {
-            return Failure(409, "Another stock change ran at the same time. Try again.");
-        }
-        catch (DbUpdateException error) when (error.InnerException is SqlException { Number: 1205 or 2601 or 2627 })
+        catch (Exception error) when (IsStockConflict(error is DbUpdateException update ? update.InnerException : error))
         {
             return Failure(409, "Another stock change ran at the same time. Try again.");
         }
     }
+
+    private static bool IsStockConflict(Exception? error) => error is
+        SqlException { Number: 1205 or 2601 or 2627 } or
+        PostgresException
+        {
+            SqlState: PostgresErrorCodes.SerializationFailure or PostgresErrorCodes.DeadlockDetected
+                or PostgresErrorCodes.UniqueViolation
+        };
 
     private static IResult Failure(int status, string message) => Results.Problem(statusCode: status, detail: message);
 }

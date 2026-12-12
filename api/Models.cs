@@ -48,8 +48,11 @@ public sealed class Movement
     public Account Account { get; set; } = null!;
 }
 
-public sealed class InventoryDb(DbContextOptions<InventoryDb> options) : DbContext(options)
+public class InventoryDb : DbContext
 {
+    public InventoryDb(DbContextOptions<InventoryDb> options) : base(options) { }
+
+    protected InventoryDb(DbContextOptions options) : base(options) { }
     public DbSet<Item> Items => Set<Item>();
     public DbSet<Warehouse> Warehouses => Set<Warehouse>();
     public DbSet<Account> Accounts => Set<Account>();
@@ -62,7 +65,7 @@ public sealed class InventoryDb(DbContextOptions<InventoryDb> options) : DbConte
         items.Property(x => x.Sku).HasMaxLength(40);
         items.Property(x => x.Name).HasMaxLength(120);
         items.HasIndex(x => x.Sku).IsUnique();
-        items.ToTable(t => t.HasCheckConstraint("CK_Items_ReorderPoint", "[ReorderPoint] >= 0"));
+        items.ToTable(t => t.HasCheckConstraint("CK_Items_ReorderPoint", "\"ReorderPoint\" >= 0"));
 
         var warehouses = model.Entity<Warehouse>();
         warehouses.Property(x => x.Code).HasMaxLength(40);
@@ -73,18 +76,20 @@ public sealed class InventoryDb(DbContextOptions<InventoryDb> options) : DbConte
         accounts.Property(x => x.Login).HasMaxLength(64);
         accounts.Property(x => x.Role).HasMaxLength(12);
         accounts.HasIndex(x => x.Login).IsUnique();
-        accounts.ToTable(t => t.HasCheckConstraint("CK_Accounts_Role", "[Role] IN ('Admin', 'Employee')"));
+        accounts.ToTable(t => t.HasCheckConstraint("CK_Accounts_Role", "\"Role\" IN ('Admin', 'Employee')"));
 
         var balances = model.Entity<Balance>();
         balances.HasKey(x => new { x.ItemId, x.WarehouseId });
         balances.HasOne(x => x.Item).WithMany().HasForeignKey(x => x.ItemId).OnDelete(DeleteBehavior.Restrict);
         balances.HasOne(x => x.Warehouse).WithMany().HasForeignKey(x => x.WarehouseId).OnDelete(DeleteBehavior.Restrict);
-        balances.ToTable(t => t.HasCheckConstraint("CK_Balances_OnHand", "[OnHand] >= 0"));
+        balances.ToTable(t => t.HasCheckConstraint("CK_Balances_OnHand", "\"OnHand\" >= 0"));
 
         var movements = model.Entity<Movement>();
         movements.HasOne(x => x.Item).WithMany().HasForeignKey(x => x.ItemId).OnDelete(DeleteBehavior.Restrict);
         movements.HasOne(x => x.Warehouse).WithMany().HasForeignKey(x => x.WarehouseId).OnDelete(DeleteBehavior.Restrict);
         movements.HasOne(x => x.Account).WithMany().HasForeignKey(x => x.AccountId).OnDelete(DeleteBehavior.Restrict);
-        movements.ToTable(t => t.HasCheckConstraint("CK_Movements_Change", "[Change] <> 0 AND [ResultingBalance] >= 0"));
+        movements.ToTable(t => t.HasCheckConstraint("CK_Movements_Change", "\"Change\" <> 0 AND \"ResultingBalance\" >= 0"));
     }
 }
+
+public sealed class PostgresInventoryDb(DbContextOptions<PostgresInventoryDb> options) : InventoryDb(options);

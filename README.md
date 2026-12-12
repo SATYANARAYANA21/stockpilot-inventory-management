@@ -172,6 +172,8 @@ The [smoke test](scripts/smoke.mjs) creates records and a staff account. Run it 
 
 ## Deployment
 
+For the PostgreSQL branch on Neon, Render and Vercel, see the [free-tier deployment guide](DEPLOYMENT-POSTGRESQL.md). The instructions below use the existing SQL Server packaging path.
+
 For Azure, package the React build and ASP.NET Core API together. App Service serves the web app and API over the same HTTPS origin, and Azure SQL stores the inventory data.
 
 ~~~powershell

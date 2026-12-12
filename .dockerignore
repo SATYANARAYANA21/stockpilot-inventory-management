@@ -1,0 +1,14 @@
+**
+!api/
+!api/**
+!web/
+!web/**
+!scripts/
+!scripts/render-start.sh
+**/bin/
+**/obj/
+**/node_modules/
+**/dist/
+**/.env*
+**/.vercel/
+**/appsettings*.json

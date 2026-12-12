@@ -1,0 +1,55 @@
+name: PostgreSQL deployment verification
+on:
+  push:
+    branches: [deployment/postgresql, codex/postgresql-verification]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build-and-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Validate Vercel routes and build the Render image
+        shell: bash
+        run: |
+          STOCKPILOT_API_ORIGIN=https://stockpilot-test.onrender.com node --disable-warning=ExperimentalWarning -e "import('./web/vercel.ts').then(({config}) => { if (config.rewrites[0].destination !== 'https://stockpilot-test.onrender.com/api/:path*') process.exit(1); })"
+          docker build -t stockpilot-postgresql .
+      - name: PostgreSQL migrations, bootstrap and API smoke tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          pg_password="$(openssl rand -hex 24)"
+          api_password="$(openssl rand -hex 24)"
+          auth_key="$(openssl rand -hex 48)"
+          for secret in "$pg_password" "$api_password" "$auth_key"; do echo "::add-mask::$secret"; done
+          docker network create stockpilot-ci
+          trap 'docker logs stockpilot-api 2>/dev/null || true; docker rm -f stockpilot-api stockpilot-pg >/dev/null 2>&1 || true; docker network rm stockpilot-ci >/dev/null 2>&1 || true' EXIT
+          docker run -d --name stockpilot-pg --network stockpilot-ci -e POSTGRES_DB=stockpilot -e "POSTGRES_PASSWORD=$pg_password" postgres:16-alpine
+          ready=false
+          for attempt in {1..30}; do
+            if docker exec stockpilot-pg pg_isready -h 127.0.0.1 -U postgres -d stockpilot >/dev/null 2>&1; then ready=true; break; fi
+            sleep 1
+          done
+          if [ "$ready" != true ]; then docker logs stockpilot-pg; exit 1; fi
+          export ConnectionStrings__Inventory="Host=stockpilot-pg;Database=stockpilot;Username=postgres;Password=$pg_password;SSL Mode=Disable"
+          export Auth__SigningKey="$auth_key" Bootstrap__Login=stockpilot-ci-admin Bootstrap__Password="$api_password"
+          docker run -d --name stockpilot-api --network stockpilot-ci -p 127.0.0.1:5045:8080 \
+            -e ASPNETCORE_ENVIRONMENT=Staging -e STOCKPILOT_INITIALIZE_DATABASE=yes \
+            -e Hosting__FrontendOrigin=https://stockpilot-test.vercel.app \
+            -e ConnectionStrings__Inventory -e Auth__SigningKey -e Bootstrap__Login -e Bootstrap__Password stockpilot-postgresql
+          ready=false
+          for attempt in {1..40}; do
+            if curl --fail --silent http://127.0.0.1:5045/health >/dev/null; then ready=true; break; fi
+            sleep 1
+          done
+          if [ "$ready" != true ]; then exit 1; fi
+          docker exec stockpilot-api dotnet StockPilot.Api.dll migrate
+          docker exec stockpilot-api dotnet StockPilot.Api.dll create-admin
+          STOCKPILOT_URL=http://127.0.0.1:5045 STOCKPILOT_TEST_LOGIN="$Bootstrap__Login" STOCKPILOT_TEST_PASSWORD="$Bootstrap__Password" STOCKPILOT_TEST_DISPOSABLE=yes STOCKPILOT_EXPECT_SECURE=yes STOCKPILOT_TEST_FRONTEND_ORIGIN=https://stockpilot-test.vercel.app STOCKPILOT_TEST_CONCURRENT=yes node scripts/smoke.mjs

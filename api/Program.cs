@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using StockPilot.Api;
+using Npgsql;
 
 var command = args.FirstOrDefault() is "migrate" or "create-admin" ? args[0] : null;
 var builder = WebApplication.CreateBuilder(command is null ? args : args[1..]);
@@ -14,7 +15,20 @@ var connection = builder.Configuration.GetConnectionString("Inventory");
 if (string.IsNullOrWhiteSpace(connection))
     throw new InvalidOperationException("Set ConnectionStrings__Inventory.");
 
-builder.Services.AddDbContext<InventoryDb>(options => options.UseSqlServer(connection));
+switch (builder.Configuration["Database:Provider"] ?? "SqlServer")
+{
+    case "SqlServer":
+        builder.Services.AddDbContext<InventoryDb>(options => options.UseSqlServer(connection));
+        break;
+    case "PostgreSQL":
+        if (builder.Environment.IsProduction() &&
+            new NpgsqlConnectionStringBuilder(connection).SslMode != SslMode.VerifyFull)
+            throw new InvalidOperationException("PostgreSQL in Production requires SSL Mode=VerifyFull.");
+        builder.Services.AddDbContext<InventoryDb, PostgresInventoryDb>(options => options.UseNpgsql(connection));
+        break;
+    default:
+        throw new InvalidOperationException("Set Database__Provider to SqlServer or PostgreSQL.");
+}
 builder.Services.AddScoped<IPasswordHasher<Account>, PasswordHasher<Account>>();
 builder.Services.AddProblemDetails();
 
@@ -91,8 +105,22 @@ builder.Services.AddRateLimiter(options =>
         }));
 });
 
+var frontendOrigin = builder.Configuration["Hosting:FrontendOrigin"];
+if (!string.IsNullOrWhiteSpace(frontendOrigin))
+{
+    if (!Uri.TryCreate(frontendOrigin, UriKind.Absolute, out var origin) ||
+        origin.Scheme != Uri.UriSchemeHttps || origin.GetLeftPart(UriPartial.Authority) != frontendOrigin ||
+        !string.IsNullOrEmpty(origin.UserInfo))
+        throw new InvalidOperationException("Set Hosting__FrontendOrigin to an HTTPS origin without a trailing slash.");
+
+    builder.Services.AddCors(options => options.AddDefaultPolicy(policy =>
+        policy.WithOrigins(frontendOrigin).WithMethods("GET", "POST", "PUT", "DELETE")
+            .WithHeaders("Content-Type").AllowCredentials()));
+}
+
 var app = builder.Build();
 app.UseExceptionHandler();
+if (!string.IsNullOrWhiteSpace(frontendOrigin)) app.UseCors();
 app.Use(async (context, next) =>
 {
     if (context.Request.Path.StartsWithSegments("/api"))
@@ -100,8 +128,10 @@ app.Use(async (context, next) =>
         context.Response.Headers.CacheControl = "no-store";
         var fetchSite = context.Request.Headers["Sec-Fetch-Site"].ToString();
         var method = context.Request.Method;
+        var requestOrigin = context.Request.Headers.Origin.ToString();
         if (!HttpMethods.IsGet(method) && !HttpMethods.IsHead(method) &&
-            fetchSite is "cross-site" or "same-site")
+            (fetchSite is "cross-site" or "same-site" ||
+             (!string.IsNullOrWhiteSpace(frontendOrigin) && requestOrigin.Length != 0 && requestOrigin != frontendOrigin)))
         {
             context.Response.StatusCode = StatusCodes.Status403Forbidden;
             return;
@@ -114,6 +144,7 @@ app.UseStaticFiles();
 app.UseAuthentication();
 app.UseAuthorization();
 app.UseRateLimiter();
+app.MapGet("/ready", () => Results.Ok(new { status = "ready" }));
 app.MapGet("/health", async (InventoryDb db, CancellationToken ct) =>
     await db.Database.CanConnectAsync(ct) ? Results.Ok(new { status = "ready" }) : Results.StatusCode(503));
 app.MapStockPilot();

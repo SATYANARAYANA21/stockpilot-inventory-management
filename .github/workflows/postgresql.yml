@@ -42,7 +42,7 @@ jobs:
           export Auth__SigningKey="$auth_key" Bootstrap__Login=stockpilot-ci-admin Bootstrap__Password="$api_password"
           docker run -d --name stockpilot-api --network stockpilot-ci -p 127.0.0.1:5045:8080 \
             -e ASPNETCORE_ENVIRONMENT=Staging -e STOCKPILOT_INITIALIZE_DATABASE=yes \
-            -e Hosting__FrontendOrigin=https://stockpilot-test.vercel.app \
+            -e Hosting__FrontendOrigin=https://localhost:5511 \
             -e ConnectionStrings__Inventory -e Auth__SigningKey -e Bootstrap__Login -e Bootstrap__Password stockpilot-postgresql
           ready=false
           for attempt in {1..40}; do
@@ -52,4 +52,10 @@ jobs:
           if [ "$ready" != true ]; then exit 1; fi
           docker exec stockpilot-api dotnet StockPilot.Api.dll migrate
           docker exec stockpilot-api dotnet StockPilot.Api.dll create-admin
-          STOCKPILOT_URL=http://127.0.0.1:5045 STOCKPILOT_TEST_LOGIN="$Bootstrap__Login" STOCKPILOT_TEST_PASSWORD="$Bootstrap__Password" STOCKPILOT_TEST_DISPOSABLE=yes STOCKPILOT_EXPECT_SECURE=yes STOCKPILOT_TEST_FRONTEND_ORIGIN=https://stockpilot-test.vercel.app STOCKPILOT_TEST_CONCURRENT=yes node scripts/smoke.mjs
+          STOCKPILOT_URL=http://127.0.0.1:5045 STOCKPILOT_TEST_LOGIN="$Bootstrap__Login" STOCKPILOT_TEST_PASSWORD="$Bootstrap__Password" STOCKPILOT_TEST_DISPOSABLE=yes STOCKPILOT_EXPECT_SECURE=yes STOCKPILOT_TEST_FRONTEND_ORIGIN=https://localhost:5511 STOCKPILOT_TEST_CONCURRENT=yes node scripts/smoke.mjs
+          npm install --prefix "$RUNNER_TEMP/stockpilot-browser" --no-save playwright
+          "$RUNNER_TEMP/stockpilot-browser/node_modules/.bin/playwright" install chromium
+          export STOCKPILOT_TEST_KEY="$RUNNER_TEMP/stockpilot-browser-key.pem"
+          export STOCKPILOT_TEST_CERT="$RUNNER_TEMP/stockpilot-browser-cert.pem"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost -keyout "$STOCKPILOT_TEST_KEY" -out "$STOCKPILOT_TEST_CERT" 2>/dev/null
+          node scripts/verify-browser-proxy.cjs

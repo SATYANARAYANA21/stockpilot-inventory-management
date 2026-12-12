@@ -36,7 +36,7 @@ For the first deployment only, add `STOCKPILOT_INITIALIZE_DATABASE=yes`, `Bootst
 
 ## 3. Deploy on Vercel
 
-Import the repository on a Hobby team, set project root to `web`, select the Vite framework, and set the production branch to `deployment/postgresql`. Set `STOCKPILOT_API_ORIGIN` to the public Render HTTPS origin, without a trailing slash. It is routing configuration and contains no secrets.
+Import the repository on a Hobby team, set project root to `web`, select the Vite framework, and set the production branch to `deployment/postgresql`. Set `STOCKPILOT_API_ORIGIN` to the public Render HTTPS origin, without a trailing slash. It is routing configuration and contains no secrets. Link the Vercel Hobby owner to the GitHub account that owns the repository. Git-triggered Hobby deploys require a commit recognized as coming from that owner.
 
 The Vercel configuration forwards `/api/*` and `/health` over HTTPS to Render and serves the React SPA at its own origin. Browser requests use relative paths so the Secure, HttpOnly, SameSite=Strict session cookie belongs to the Vercel origin. API writes from other browser origins are rejected. The API's CORS configuration permits only the configured Vercel origin and listed methods and headers. Direct cross-site browser sign-in is deliberately unsupported because it depends on third-party cookies.
 
